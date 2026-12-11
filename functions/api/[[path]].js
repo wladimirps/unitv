@@ -12,7 +12,7 @@ import {
   exigirLogin, exigirAdmin, verificarLimiteLogin, registrarFalhaLogin, ehEmailAdmin,
 } from '../_lib/auth.js';
 import {
-  liberarReservasVencidas, contarDisponiveis, reservarCodigo, liberarCodigoDoPedido, efetivarVenda,
+  liberarReservasVencidas, atualizarPrazoReserva, contarDisponiveis, reservarCodigo, liberarCodigoDoPedido, efetivarVenda,
   MINUTOS_PIX,
 } from '../_lib/estoque.js';
 import { criarCobrancaPix, consultarStatus, assinaturaValida, testarConexao, STATUS_PAGOS, STATUS_CANCELADOS, modo } from '../_lib/appmax.js';
@@ -362,14 +362,32 @@ async function rotaCheckout(context) {
   const curso = await env.DB.prepare('SELECT * FROM courses WHERE id = ? AND ativo = 1').bind(courseId).first();
   if (!curso) throw new HttpError(404, 'Curso não encontrado ou indisponível.');
 
-  // 3) Já existe Pix pendente deste usuário para este curso? Reaproveita (não segura 2 códigos)
+  // 3) Já existe Pix pendente deste usuário para este curso?
+  //    Se ainda estiver dentro da validade, reaproveita (não segura 2 códigos).
+  //    Se já expirou (ex.: entre 30 e 45 min) ou ficou sem Pix, confere na AppMax e libera para gerar um novo.
   const pendente = await env.DB.prepare(`${SQL_PEDIDO} WHERE o.user_id = ? AND o.course_id = ? AND o.status = 'aguardando_pagamento'`)
     .bind(user.id, courseId).first();
-  if (pendente && pendente.pix_emv) return json({ pedido: pedidoPublico(pendente), reaproveitado: true });
-  if (pendente && !pendente.pix_emv) {
-    // Pedido preso sem Pix (falha anterior): cancela e libera o código
-    await liberarCodigoDoPedido(env.DB, pendente.id);
-    await env.DB.prepare(`UPDATE orders SET status='cancelado', atualizado_em=datetime('now') WHERE id=?`).bind(pendente.id).run();
+  if (pendente) {
+    const expMs = pendente.pix_expira_em ? new Date(pendente.pix_expira_em).getTime() : 0;
+    const pixAindaValido = Boolean(pendente.pix_emv) && Number.isFinite(expMs) && expMs > Date.now() + 15_000;
+    if (pixAindaValido) {
+      return json({ pedido: pedidoPublico(pendente), reaproveitado: true });
+    }
+    if (pendente.appmax_order_id && modo(env) !== 'mock') {
+      const st = await consultarStatus(env, pendente.appmax_order_id);
+      if (STATUS_PAGOS.includes(st)) {
+        await entregarPedido(context, pendente.id);
+        const pago = await env.DB.prepare(`${SQL_PEDIDO} WHERE o.id = ?`).bind(pendente.id).first();
+        return json({ pedido: pedidoPublico(pago), reaproveitado: true });
+      }
+    }
+    const novoStatus = pendente.pix_emv ? 'expirado' : 'cancelado';
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE orders SET status = ?1, atualizado_em = datetime('now') WHERE id = ?2 AND status = 'aguardando_pagamento'`)
+        .bind(novoStatus, pendente.id),
+      env.DB.prepare(`UPDATE course_codes SET status = 'disponivel', order_id = NULL, reservado_ate = NULL WHERE order_id = ?1 AND status = 'reservado'`)
+        .bind(pendente.id),
+    ]);
   }
 
   // 4) Cria o pedido (índice único impede 2 pendentes simultâneos do mesmo usuário/curso)
@@ -401,6 +419,7 @@ async function rotaCheckout(context) {
       `UPDATE orders SET appmax_order_id = ?, appmax_customer_id = ?, pix_emv = ?, pix_qrcode = ?, pix_expira_em = ?, atualizado_em = datetime('now')
         WHERE id = ?`
     ).bind(pix.appmaxOrderId, pix.appmaxCustomerId, pix.emv, pix.qrcode, pix.expiraEm.toISOString(), pedidoId).run();
+    await atualizarPrazoReserva(env.DB, pedidoId, pix.expiraEm);
   } catch (e) {
     await liberarCodigoDoPedido(env.DB, pedidoId);
     await env.DB.prepare(`UPDATE orders SET status='cancelado', atualizado_em=datetime('now') WHERE id=?`).bind(pedidoId).run();
@@ -429,6 +448,7 @@ async function carregarPedidoDoUsuario(env, user, id) {
 async function rotaPedido(context) {
   const { env, user, params } = context;
   exigirLogin(user);
+  await liberarReservasVencidas(env.DB);
   let p = await carregarPedidoDoUsuario(env, user, params.id);
   if (p.status === 'aguardando_pagamento' && p.appmax_order_id && modo(env) !== 'mock') {
     const ultima = new Date(p.atualizado_em.replace(' ', 'T') + 'Z').getTime();

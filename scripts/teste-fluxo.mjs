@@ -115,6 +115,7 @@ const pdfAluno = await ganhador(`/api/pedidos/${pedidoId}/pdf`);
 ok(pdfAluno.tipo.includes('pdf') && pdfAluno.dados.length > 1000, `PDF personalizado gerado (${pdfAluno.dados.length} bytes)`);
 const doc = await PDFDocument.load(pdfAluno.dados);
 ok(doc.getPageCount() === 4, 'PDF = capa com ID + 3 páginas do curso');
+ok(doc.getForm().getTextField('id_unico').getText() === `ULTIMO-${sufixo}`, 'Capa do PDF contém campo clicável/copiável "id_unico" preenchido com o ID do estoque');
 const codDb = execSync(`npx wrangler d1 execute tudonofree-db --local --json --command "SELECT status, order_id FROM course_codes WHERE codigo='ULTIMO-${sufixo}'"`, { env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } }).toString();
 ok(codDb.includes('"vendido"'), 'Código marcado como vendido no banco');
 
@@ -131,13 +132,26 @@ ok(ids.size === 1 && est2.reservados === 1, `Usuário segura no máximo 1 códig
 
 console.log('\n=== 6. Expiração do Pix devolve o código ao estoque ===');
 const pedSolo = [...ids][0];
-sql(`UPDATE course_codes SET reservado_ate = datetime('now','-1 minute') WHERE order_id = ${pedSolo}`);
+// 6a) Pix expirado entre 30 e 45 min (pix_expira_em no passado, reservado_ate ainda futuro):
+//     novo checkout NÃO reaproveita o Pix vencido — expira o antigo, libera o código e gera um novo.
+sql(`UPDATE orders SET pix_expira_em = '${new Date(Date.now() - 60_000).toISOString()}' WHERE id = ${pedSolo}`);
+const novoPix = await solo('/api/checkout', { method: 'POST', body: { course_id: curso2, cpf: cpf(500), telefone: novoTel() } });
+const pedNovo = novoPix.dados.pedido?.id;
+const estAposRenovar = (await admin('/api/admin/resumo')).dados.cursos.find((c) => c.id === curso2);
+ok(novoPix.status === 201 && !novoPix.dados.reaproveitado && pedNovo !== pedSolo, 'Checkout após Pix vencido (30–45 min) gera novo Pix em vez de reaproveitar o expirado');
+ok(estAposRenovar.disponiveis === 2 && estAposRenovar.reservados === 1, 'Renovar Pix vencido libera a reserva antiga e mantém só 1 código reservado');
+const pedAntigoSt = await solo(`/api/pedidos/${pedSolo}`);
+ok(pedAntigoSt.dados.pedido.status === 'expirado', 'Pedido anterior vencido passa para "expirado"');
+
+// 6b) Consulta ao pedido (polling) dispara expiração quando pix_expira_em + folga vence
+sql(`UPDATE orders SET pix_expira_em = '${new Date(Date.now() - 20 * 60_000).toISOString()}' WHERE id = ${pedNovo}`);
+const st = await solo(`/api/pedidos/${pedNovo}`);
+ok(st.dados.pedido.status === 'expirado', 'Polling em /api/pedidos/:id expira pedido com prazo + folga vencidos');
 const depois = (await admin('/api/admin/resumo')).dados.cursos.find((c) => c.id === curso2);
 ok(depois.disponiveis === 3 && depois.reservados === 0, 'Reserva vencida volta para "disponível"');
-const st = await solo(`/api/pedidos/${pedSolo}`);
-ok(st.dados.pedido.status === 'expirado', 'Pedido vencido fica "expirado"');
-await solo(`/api/dev/simular-pagamento/${pedSolo}`, { method: 'POST' });
-const tardio = await solo(`/api/pedidos/${pedSolo}`);
+
+await solo(`/api/dev/simular-pagamento/${pedNovo}`, { method: 'POST' });
+const tardio = await solo(`/api/pedidos/${pedNovo}`);
 ok(tardio.dados.pedido.status === 'pago' && !!tardio.dados.pedido.codigo, 'Pagamento tardio ainda recebe um código livre');
 
 console.log('\n=== 7. Cancelamento libera o código ===');

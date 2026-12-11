@@ -77,10 +77,14 @@ function horaBrasilia(date) {
   return `${p.year}-${p.month}-${p.day} ${p.hour === '24' ? '00' : p.hour}:${p.minute}:${p.second}`;
 }
 
-// Converte "Y-m-d H:i:s" (Brasília, UTC-3, sem horário de verão) para Date UTC
+// Converte "Y-m-d H:i:s" (Brasília, UTC-3) ou ISO com fuso horário para Date UTC
 function brasiliaParaDate(s) {
   if (!s) return null;
-  const d = new Date(String(s).replace(' ', 'T') + '-03:00');
+  const txt = String(s).trim();
+  const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(txt)
+    ? txt.replace(' ', 'T')
+    : txt.replace(' ', 'T') + '-03:00';
+  const d = new Date(iso);
   return isNaN(d) ? null : d;
 }
 
@@ -131,12 +135,17 @@ export async function criarCobrancaPix(env, { pedidoId, usuario, curso, ip, expi
   }, { 'Idempotency-Key': `tnf-pix-${pedidoId}` });
 
   const pg = pix?.data?.payment || {};
+  const expAppmax = brasiliaParaDate(pg.pix_expiration_date);
+  const agora = Date.now();
+  const expiraFinal = expAppmax && expAppmax.getTime() > agora + 60_000 && expAppmax.getTime() <= agora + 24 * 3600_000
+    ? expAppmax
+    : expiraEm;
   return {
     appmaxOrderId: orderId,
     appmaxCustomerId: customerId,
     emv: pg.pix_emv || null,
     qrcode: pg.pix_qrcode || null,
-    expiraEm: brasiliaParaDate(pg.pix_expiration_date) || expiraEm,
+    expiraEm: expiraFinal,
   };
 }
 

@@ -61,7 +61,11 @@
           <td>${badgeStatus(p.status)}</td>
           <td>${p.codigo ? `<code>${esc(p.codigo)}</code>` : '-'}</td>
           <td>${p.status === 'pago' ? `<a class="btn btn-primario btn-peq" href="/api/pedidos/${p.id}/pdf">Baixar PDF</a>`
-               : p.status === 'aguardando_pagamento' ? `<a class="btn btn-sec btn-peq" href="/curso.html?c=${encodeURIComponent(p.curso_slug)}&pedido=${p.id}">Pagar Pix</a>` : ''}</td>
+               : p.status === 'aguardando_pagamento'
+                 ? (p.pix_expira_em && new Date(p.pix_expira_em).getTime() <= Date.now()
+                     ? `<a class="btn btn-sec btn-peq" href="/curso.html?c=${encodeURIComponent(p.curso_slug)}">Gerar novo Pix</a>`
+                     : `<a class="btn btn-sec btn-peq" href="/curso.html?c=${encodeURIComponent(p.curso_slug)}&pedido=${p.id}">Pagar Pix</a>`)
+                 : ''}</td>
         </tr>`).join('')}</tbody></table></div>`;
   })();
 </script>

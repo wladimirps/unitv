@@ -18,20 +18,36 @@ export const MINUTOS_PIX = 30;      // validade do QR Code Pix
 export const MINUTOS_FOLGA = 15;    // margem para compensação tardia antes de liberar o código
 
 // Devolve ao estoque os códigos de Pix vencidos e marca os pedidos como expirados.
-// É chamada de forma "preguiçosa" (antes de listar estoque, gerar Pix, abrir o admin).
+// É chamada de forma "preguiçosa" (antes de listar estoque, gerar Pix, consultar pedido, abrir o admin).
 export async function liberarReservasVencidas(db) {
   await db.batch([
     db.prepare(
       `UPDATE orders SET status = 'expirado', atualizado_em = datetime('now')
         WHERE status = 'aguardando_pagamento'
-          AND id IN (SELECT order_id FROM course_codes
-                      WHERE status = 'reservado' AND reservado_ate < datetime('now'))`
+          AND (
+            id IN (SELECT order_id FROM course_codes
+                    WHERE status = 'reservado' AND reservado_ate < datetime('now'))
+            OR (pix_expira_em IS NOT NULL AND datetime(pix_expira_em, '+${MINUTOS_FOLGA} minutes') < datetime('now'))
+            OR (pix_expira_em IS NULL AND criado_em < datetime('now', '-5 minutes'))
+          )`
     ),
     db.prepare(
       `UPDATE course_codes SET status = 'disponivel', order_id = NULL, reservado_ate = NULL
-        WHERE status = 'reservado' AND reservado_ate < datetime('now')`
+        WHERE status = 'reservado'
+          AND (
+            reservado_ate < datetime('now')
+            OR order_id IN (SELECT id FROM orders WHERE status IN ('expirado', 'cancelado'))
+          )`
     ),
   ]);
+}
+
+// Mantém a validade da reserva do código alinhada ao vencimento real retornado pela AppMax (+ folga).
+export async function atualizarPrazoReserva(db, orderId, pixExpiraEm) {
+  const ate = sqlDate(new Date(pixExpiraEm.getTime() + MINUTOS_FOLGA * 60_000));
+  await db.prepare(
+    `UPDATE course_codes SET reservado_ate = ?1 WHERE order_id = ?2 AND status = 'reservado'`
+  ).bind(ate, orderId).run();
 }
 
 export async function contarDisponiveis(db, courseId) {

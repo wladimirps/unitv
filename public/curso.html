@@ -100,7 +100,11 @@
         <div class="qr" id="qr"><span class="spinner"></span></div>
         <div class="copia-cola"><input id="emv" readonly value="${esc(PEDIDO.pix_emv || '')}"><button class="btn btn-sec btn-peq" id="copiar" type="button">Copiar</button></div>
         <p>Expira em <span class="contador" id="relogio">--:--</span></p>
-        <p style="color:var(--cinza)"><span class="spinner"></span> Aguardando confirmação do pagamento… esta tela atualiza sozinha.</p>
+        <p id="status-pix" style="color:var(--cinza)"><span class="spinner"></span> Aguardando confirmação do pagamento… esta tela atualiza sozinha.</p>
+        <div id="aviso-expirado" class="alerta alerta-erro oculto" style="margin-bottom:14px">
+          O prazo deste Pix encerrou. Se você ainda não pagou, gere um novo Pix para continuar.
+          <div style="margin-top:10px"><a class="btn btn-primario btn-peq" href="/curso.html?c=${encodeURIComponent(CURSO.slug)}">Gerar novo Pix</a></div>
+        </div>
         <div id="dev" class="oculto"></div>
         <button class="btn btn-perigo btn-peq" id="cancelar" type="button">Cancelar este Pix</button>
       </div>`;
@@ -134,11 +138,19 @@
 
     // Contagem regressiva
     const fim = new Date(PEDIDO.pix_expira_em).getTime();
-    clearInterval(timerRelogio);
-    timerRelogio = setInterval(() => {
+    const atualizarRelogio = () => {
       const s = Math.max(0, Math.floor((fim - Date.now()) / 1000));
-      $('#relogio') && ($('#relogio').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`);
-    }, 1000);
+      if ($('#relogio')) $('#relogio').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      if (s === 0) {
+        clearInterval(timerRelogio);
+        $('#aviso-expirado')?.classList.remove('oculto');
+        $('#status-pix')?.classList.add('oculto');
+        $('#qr') && ($('#qr').style.opacity = '0.35');
+      }
+    };
+    clearInterval(timerRelogio);
+    atualizarRelogio();
+    timerRelogio = setInterval(atualizarRelogio, 1000);
 
     clearInterval(timerPoll);
     timerPoll = setInterval(verificar, 5000);
