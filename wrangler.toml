@@ -12,7 +12,7 @@ NOME_SITE = "TudoNoFree"
 SITE_URL = "https://unitv.tudonofree.com"
 APPMAX_MODO = "producao"         # mock (só local) -> sandbox -> producao
 APPMAX_VALOR_EM_CENTAVOS = "true" # confirmar no sandbox da AppMax
-ADMIN_EMAILS = "wladimir.silva@granplast.com.br"
+ADMIN_EMAILS = "wladimirps@gmail.com,wladimir.silva@granplast.com.br"
 EMAIL_FROM = "TudoNoFree <cursos@tudonofree.com>"
 
 # Banco de dados D1 (SQLite gerenciado). Troque o database_id pelo gerado no passo 3 do README.
