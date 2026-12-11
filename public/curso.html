@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Curso – TudoNoFree</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+  <!-- Gera o QR Code a partir do "copia e cola" quando a AppMax não devolver a imagem -->
+  <script src="/js/vendor-qrcode.js" defer></script>
+</head>
+<body>
+<main class="container secao">
+  <div id="conteudo"><span class="spinner"></span> Carregando…</div>
+</main>
+<script src="/js/app.js"></script>
+<script>
+  let CURSO = null, PEDIDO = null, timerPoll = null, timerRelogio = null;
+
+  (async () => {
+    await montarLayout();
+    const slug = new URLSearchParams(location.search).get('c');
+    const pedidoId = new URLSearchParams(location.search).get('pedido');
+    try {
+      CURSO = (await api(`/api/cursos/${encodeURIComponent(slug || '')}`)).curso;
+      document.title = `${CURSO.titulo} – TudoNoFree`;
+      if (pedidoId && USUARIO) {
+        PEDIDO = (await api(`/api/pedidos/${Number(pedidoId)}`)).pedido;
+        return PEDIDO.status === 'pago' ? telaSucesso() : telaPix();
+      }
+      telaCurso();
+    } catch (e) {
+      $('#conteudo').innerHTML = `<div class="alerta alerta-erro">${esc(e.message)}</div>`;
+    }
+  })();
+
+  // ---------- 1) Página do curso + formulário de compra ----------
+  function telaCurso() {
+    const esgotado = CURSO.estoque <= 0;
+    $('#conteudo').innerHTML = `
+      <div class="checkout">
+        <div class="card">
+          <div class="card-curso"><div class="capa"><img src="${esc(CURSO.imagem_url || '/assets/icone.png')}" alt=""></div></div>
+          <div style="padding:24px">
+            <h1 style="margin:0 0 8px">${esc(CURSO.titulo)}</h1>
+            <p style="white-space:pre-line;color:var(--cinza)">${esc(CURSO.descricao)}</p>
+            <ul style="color:var(--cinza)">
+              <li>ID Único exclusivo e intransferível</li>
+              <li>Material em PDF personalizado com o seu ID</li>
+              <li>Entrega imediata após a confirmação do Pix</li>
+            </ul>
+          </div>
+        </div>
+        <div class="card" style="padding:26px">
+          <div class="linha"><span class="preco grad-texto">${brl(CURSO.preco_centavos)}</span>
+            ${esgotado ? '<span class="badge badge-esgotado">Esgotado</span>'
+              : CURSO.estoque <= 5 ? `<span class="badge badge-alerta">Restam ${CURSO.estoque} IDs</span>` : '<span class="badge badge-ok">Disponível</span>'}
+          </div>
+          <p style="color:var(--cinza)">Pagamento único via Pix.</p>
+          <div id="msg" class="oculto"></div>
+          ${esgotado ? `<div class="alerta alerta-info">Todos os IDs deste curso foram vendidos ou estão reservados em pagamentos em andamento. Volte em alguns minutos — reservas não pagas expiram em até 45 min.</div>`
+          : USUARIO ? `
+            <form id="f-compra" class="form">
+              <div class="campo"><label for="cpf">CPF do pagador</label><input id="cpf" inputmode="numeric" required placeholder="000.000.000-00">
+                <small>Exigido pelo Pix/AppMax para emitir a cobrança.</small></div>
+              <div class="campo"><label for="tel">Telefone</label><input id="tel" inputmode="tel" required value="${esc(telVisivel(USUARIO.telefone))}"></div>
+              <button class="btn btn-primario" type="submit">Gerar Pix de ${brl(CURSO.preco_centavos)}</button>
+            </form>`
+          : `<a class="btn btn-primario" style="width:100%" href="/entrar.html?voltar=${encodeURIComponent(location.pathname + location.search)}">Entrar para comprar</a>
+             <p style="text-align:center"><a href="/entrar.html#cadastro">Ainda não tenho conta</a></p>`}
+        </div>
+      </div>`;
+    const f = $('#f-compra');
+    if (!f) return;
+    mascaraCPF($('#cpf')); mascaraTelefone($('#tel'));
+    if (USUARIO.tem_cpf) { $('#cpf').placeholder = `${USUARIO.cpf} (já cadastrado — deixe em branco)`; $('#cpf').required = false; }
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = e.submitter; btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Gerando Pix…';
+      try {
+        const r = await api('/api/checkout', { method: 'POST', body: { course_id: CURSO.id, cpf: $('#cpf').value, telefone: $('#tel').value } });
+        PEDIDO = r.pedido;
+        history.replaceState(null, '', `?c=${encodeURIComponent(CURSO.slug)}&pedido=${PEDIDO.id}`);
+        telaPix();
+      } catch (err) {
+        mostrarAlerta($('#msg'), err.message);
+        btn.disabled = false; btn.textContent = `Gerar Pix de ${brl(CURSO.preco_centavos)}`;
+      }
+    };
+  }
+
+  // ---------- 2) Tela do Pix com polling do status ----------
+  function telaPix() {
+    if (PEDIDO.status !== 'aguardando_pagamento') return telaEncerrado();
+    $('#conteudo').innerHTML = `
+      <div class="card pix-box" style="max-width:520px;margin:0 auto">
+        <h2 style="margin:0">Pague com Pix</h2>
+        <p style="color:var(--cinza);margin:6px 0">${esc(PEDIDO.curso_titulo)} • <b>${brl(PEDIDO.valor_centavos)}</b></p>
+        <div class="qr" id="qr"><span class="spinner"></span></div>
+        <div class="copia-cola"><input id="emv" readonly value="${esc(PEDIDO.pix_emv || '')}"><button class="btn btn-sec btn-peq" id="copiar" type="button">Copiar</button></div>
+        <p>Expira em <span class="contador" id="relogio">--:--</span></p>
+        <p style="color:var(--cinza)"><span class="spinner"></span> Aguardando confirmação do pagamento… esta tela atualiza sozinha.</p>
+        <div id="dev" class="oculto"></div>
+        <button class="btn btn-perigo btn-peq" id="cancelar" type="button">Cancelar este Pix</button>
+      </div>`;
+
+    // QR Code: usa a imagem da AppMax; se não vier, gera a partir do copia e cola
+    const qr = $('#qr');
+    if (PEDIDO.pix_qrcode) qr.innerHTML = `<img alt="QR Code Pix" src="data:image/png;base64,${PEDIDO.pix_qrcode}">`;
+    else {
+      const gerar = () => {
+        if (!window.qrcode) return setTimeout(gerar, 200);
+        const q = qrcode(0, 'M'); q.addData(PEDIDO.pix_emv || ''); q.make();
+        qr.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+      };
+      gerar();
+    }
+    $('#copiar').onclick = async () => { await navigator.clipboard.writeText($('#emv').value); toast('Código Pix copiado!'); };
+    $('#cancelar').onclick = async () => {
+      if (!confirm('Cancelar este Pix? O ID reservado volta para o estoque.')) return;
+      try { await api(`/api/pedidos/${PEDIDO.id}/cancelar`, { method: 'POST' }); location.href = `/curso.html?c=${encodeURIComponent(CURSO.slug)}`; }
+      catch (e) { toast(e.message); }
+    };
+
+    // Botão de teste (somente em modo mock)
+    api('/api/config').then((c) => {
+      if (c.modo_pagamento !== 'mock') return;
+      const d = $('#dev'); d.classList.remove('oculto');
+      d.innerHTML = `<div class="alerta alerta-info" style="margin-bottom:12px">Modo de TESTE: nenhum Pix real foi gerado.
+        <br><button class="btn btn-sec btn-peq" id="simular" type="button" style="margin-top:8px">Simular pagamento aprovado</button></div>`;
+      $('#simular').onclick = async () => { await api(`/api/dev/simular-pagamento/${PEDIDO.id}`, { method: 'POST' }); verificar(); };
+    });
+
+    // Contagem regressiva
+    const fim = new Date(PEDIDO.pix_expira_em).getTime();
+    clearInterval(timerRelogio);
+    timerRelogio = setInterval(() => {
+      const s = Math.max(0, Math.floor((fim - Date.now()) / 1000));
+      $('#relogio') && ($('#relogio').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`);
+    }, 1000);
+
+    clearInterval(timerPoll);
+    timerPoll = setInterval(verificar, 5000);
+  }
+
+  async function verificar() {
+    try {
+      PEDIDO = (await api(`/api/pedidos/${PEDIDO.id}`)).pedido;
+      if (PEDIDO.status === 'pago') telaSucesso();
+      else if (PEDIDO.status !== 'aguardando_pagamento') telaEncerrado();
+    } catch { /* tenta de novo no próximo ciclo */ }
+  }
+
+  // ---------- 3) Pagamento confirmado: mostra o ID + PDF ----------
+  function telaSucesso() {
+    clearInterval(timerPoll); clearInterval(timerRelogio);
+    $('#conteudo').innerHTML = `
+      <div class="card" style="max-width:620px;margin:0 auto;padding:32px;text-align:center">
+        <div style="font-size:3rem">🎉</div>
+        <h2 style="margin:0 0 6px">Pagamento confirmado!</h2>
+        <p style="color:var(--cinza)">Este é o seu <b>ID Único</b> do curso <b>${esc(PEDIDO.curso_titulo)}</b>:</p>
+        <div class="codigo-final" id="cod">${esc(PEDIDO.codigo)}</div>
+        <div class="linha" style="justify-content:center;margin-top:20px">
+          <button class="btn btn-sec" id="copiar-cod" type="button">Copiar ID</button>
+          <a class="btn btn-primario" href="/api/pedidos/${PEDIDO.id}/pdf">Baixar PDF do curso</a>
+        </div>
+        <p style="color:var(--cinza);font-size:.92rem;margin-top:18px">Se você cadastrou e-mail, o ID e o PDF também chegam por lá. Tudo fica salvo em <a href="/minha-conta.html">Minha conta</a>.</p>
+      </div>`;
+    $('#copiar-cod').onclick = async () => { await navigator.clipboard.writeText(PEDIDO.codigo); toast('ID copiado!'); };
+  }
+
+  function telaEncerrado() {
+    clearInterval(timerPoll); clearInterval(timerRelogio);
+    const txt = {
+      expirado: 'O prazo deste Pix terminou e o ID reservado voltou ao estoque.',
+      cancelado: 'Este Pix foi cancelado.',
+      pago_sem_estoque: 'Recebemos seu pagamento, mas o estoque de IDs acabou durante a compra. Nossa equipe já foi alertada e vai entregar seu ID ou estornar o valor.',
+      estornado: 'Este pagamento foi estornado.',
+    }[PEDIDO.status] || `Status: ${PEDIDO.status}`;
+    $('#conteudo').innerHTML = `
+      <div class="card" style="max-width:560px;margin:0 auto;padding:30px;text-align:center">
+        <h2>${badgeStatus(PEDIDO.status)}</h2><p>${esc(txt)}</p>
+        <a class="btn btn-primario" href="/curso.html?c=${encodeURIComponent(CURSO.slug)}">Voltar ao curso</a>
+      </div>`;
+  }
+</script>
+</body>
+</html>

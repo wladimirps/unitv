@@ -1,0 +1,20 @@
+{
+  "name": "tudonofree",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plataforma de venda de cursos com ID Único — Cloudflare Pages + D1 + R2 + AppMax Pix",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev --port 8788",
+    "db:local": "wrangler d1 migrations apply tudonofree-db --local",
+    "db:remoto": "wrangler d1 migrations apply tudonofree-db --remote",
+    "seed:local": "wrangler d1 execute tudonofree-db --local --file=scripts/seed-id-unico.sql",
+    "teste": "node scripts/teste-fluxo.mjs"
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.50.0"
+  }
+}

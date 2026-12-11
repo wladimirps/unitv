@@ -1,0 +1,5 @@
+# Copie para ".dev.vars" para testes locais (este arquivo NÃO vai para o GitHub)
+APPMAX_CLIENT_ID=
+APPMAX_CLIENT_SECRET=
+APPMAX_WEBHOOK_SECRET=
+RESEND_API_KEY=

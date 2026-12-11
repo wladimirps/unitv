@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TudoNoFree – Plataforma de Cursos Digitais</title>
+  <meta name="description" content="Cursos digitais com ID Único de acesso. Compre via Pix e receba seu ID e o material em PDF na hora.">
+  <link rel="icon" href="/assets/favicon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<main>
+  <section class="hero">
+    <div class="container">
+      <div>
+        <span class="selo">Plataforma de cursos digitais</span>
+        <h1>Aprenda com acesso <span class="grad-texto">exclusivo</span> e <span class="grad-texto">ID Único</span>.</h1>
+        <p>Escolha seu curso, pague com Pix e receba na hora o seu ID Único de acesso e o material completo em PDF.</p>
+        <div class="linha" style="justify-content:flex-start">
+          <a class="btn btn-primario" href="#cursos">Ver cursos</a>
+          <a class="btn btn-sec" href="#como-funciona">Como funciona</a>
+        </div>
+      </div>
+      <img class="hero-img" src="/assets/logo-web.jpg" alt="Logo da plataforma" style="border-radius:28px">
+    </div>
+    <svg class="onda" viewBox="0 0 1440 110" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="gl" x1="0" x2="1"><stop offset="0" stop-color="#ffb800"/><stop offset=".45" stop-color="#ff5a00"/><stop offset="1" stop-color="#8b1be0"/></linearGradient>
+      </defs>
+      <path d="M0,20 C380,110 760,0 1440,40 L1440,110 L0,110 Z" fill="url(#gl)"/>
+      <path d="M0,70 C500,40 900,110 1440,20 L1440,110 L0,110 Z" fill="#3b1466"/>
+    </svg>
+    <div class="lema">Aprenda. Explore. Conecte-se.</div>
+  </section>
+
+  <section class="secao" id="cursos">
+    <div class="container">
+      <h2>Cursos disponíveis</h2>
+      <p class="sub">Cada compra gera um ID Único exclusivo. Quando o estoque de IDs acaba, o curso fica esgotado.</p>
+      <div class="grade" id="lista-cursos"><div><span class="spinner"></span> Carregando cursos…</div></div>
+    </div>
+  </section>
+
+  <section class="secao" id="como-funciona" style="padding-top:0">
+    <div class="container">
+      <h2>Como funciona</h2>
+      <p class="sub">Simples, rápido e seguro.</p>
+      <div class="passos">
+        <div class="card passo"><div class="num">1</div><h4>Crie sua conta</h4><p>Cadastro com e-mail ou telefone.</p></div>
+        <div class="card passo"><div class="num">2</div><h4>Pague com Pix</h4><p>QR Code gerado na hora. Seu ID fica reservado por 30 minutos.</p></div>
+        <div class="card passo"><div class="num">3</div><h4>Receba seu ID</h4><p>Confirmado o pagamento, o ID Único aparece na tela e chega por e-mail.</p></div>
+        <div class="card passo"><div class="num">4</div><h4>Baixe o PDF</h4><p>Material completo, personalizado com o seu ID.</p></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="/js/app.js"></script>
+<script>
+  // Carrega o catálogo de cursos com o estoque de IDs disponível
+  (async () => {
+    await montarLayout();
+    const alvo = $('#lista-cursos');
+    try {
+      const { cursos } = await api('/api/cursos');
+      if (!cursos.length) { alvo.innerHTML = '<p>Nenhum curso disponível no momento.</p>'; return; }
+      alvo.innerHTML = cursos.map((c) => {
+        const estoque = c.estoque <= 0
+          ? '<span class="badge badge-esgotado">Esgotado</span>'
+          : c.estoque <= 5 ? `<span class="badge badge-alerta">Últimos ${c.estoque}!</span>`
+          : '<span class="badge badge-ok">Disponível</span>';
+        return `
+          <article class="card card-curso">
+            <div class="capa"><img src="${esc(c.imagem_url || '/assets/icone.png')}" alt=""></div>
+            <div class="corpo">
+              <div class="linha"><h3>${esc(c.titulo)}</h3>${estoque}</div>
+              <p class="desc">${esc(c.descricao).slice(0, 180)}</p>
+              <div class="linha">
+                <span class="preco grad-texto">${brl(c.preco_centavos)}</span>
+                <a class="btn btn-primario" href="/curso.html?c=${encodeURIComponent(c.slug)}">${c.estoque > 0 ? 'Comprar' : 'Ver curso'}</a>
+              </div>
+            </div>
+          </article>`;
+      }).join('');
+    } catch (e) {
+      alvo.innerHTML = `<div class="alerta alerta-erro">${esc(e.message)}</div>`;
+    }
+  })();
+</script>
+</body>
+</html>

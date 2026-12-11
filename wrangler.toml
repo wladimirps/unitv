@@ -1,0 +1,28 @@
+# ---------------------------------------------------------------
+# Configuração do Cloudflare Pages (site + API + banco + arquivos)
+# ---------------------------------------------------------------
+name = "unitv"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "public"
+
+# Variáveis NÃO secretas (os segredos ficam no painel do Cloudflare)
+[vars]
+NOME_SITE = "TudoNoFree"
+SITE_URL = "https://unitv.tudonofree.com"
+APPMAX_MODO = "sandbox"          # mock (só local) -> sandbox -> producao
+APPMAX_VALOR_EM_CENTAVOS = "true" # confirmar no sandbox da AppMax
+ADMIN_EMAILS = "wladimir.silva@granplast.com.br"
+EMAIL_FROM = "TudoNoFree <cursos@tudonofree.com>"
+
+# Banco de dados D1 (SQLite gerenciado). Troque o database_id pelo gerado no passo 3 do README.
+[[d1_databases]]
+binding = "DB"
+database_name = "tudonofree-db"
+database_id = "8c5bd5d0-0bb9-4564-a89f-766ecdb1889c"
+migrations_dir = "migrations"
+
+# Armazenamento dos PDFs dos cursos (R2, privado)
+[[r2_buckets]]
+binding = "ARQUIVOS"
+bucket_name = "tudonofree-arquivos"

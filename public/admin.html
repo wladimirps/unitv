@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Painel admin – TudoNoFree</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+  <!-- SheetJS: lê planilhas .xlsx/.csv no navegador para importar os códigos -->
+  <script src="/js/vendor-xlsx.min.js" defer></script>
+</head>
+<body>
+<main class="container admin">
+  <nav id="abas">
+    <button data-aba="resumo" class="ativa">📊 Resumo</button>
+    <button data-aba="cursos">🎓 Cursos e preços</button>
+    <button data-aba="codigos">🔑 Estoque de IDs</button>
+    <button data-aba="pedidos">🧾 Pedidos</button>
+    <button data-aba="usuarios">👥 Usuários</button>
+  </nav>
+  <section id="area"><span class="spinner"></span></section>
+</main>
+<script src="/js/app.js"></script>
+<script>
+  let CURSOS = [];
+
+  (async () => {
+    await montarLayout();
+    if (!exigirLogin()) return;
+    if (USUARIO.role !== 'admin') { $('#area').innerHTML = '<div class="alerta alerta-erro">Acesso restrito ao administrador.</div>'; return; }
+    $$('#abas button').forEach((b) => (b.onclick = () => abrir(b.dataset.aba)));
+    abrir(location.hash.slice(1) || 'resumo');
+  })();
+
+  function abrir(aba) {
+    $$('#abas button').forEach((b) => b.classList.toggle('ativa', b.dataset.aba === aba));
+    history.replaceState(null, '', `#${aba}`);
+    $('#area').innerHTML = '<span class="spinner"></span>';
+    ({ resumo, cursos, codigos, pedidos, usuarios }[aba] || resumo)().catch((e) => {
+      $('#area').innerHTML = `<div class="alerta alerta-erro">${esc(e.message)}</div>`;
+    });
+  }
+
+  // ===================== RESUMO =====================
+  async function resumo() {
+    const r = await api('/api/admin/resumo');
+    const estoqueTotal = r.cursos.reduce((s, c) => s + (c.disponiveis || 0), 0);
+    $('#area').innerHTML = `
+      ${r.modo_pagamento !== 'producao' ? `<div class="alerta alerta-info" style="margin-bottom:16px">Pagamentos em modo <b>${esc(r.modo_pagamento)}</b>. Para vender de verdade, configure APPMAX_MODO=producao (README).</div>` : ''}
+      ${r.alertas_pago_sem_estoque ? `<div class="alerta alerta-erro" style="margin-bottom:16px">⚠️ ${r.alertas_pago_sem_estoque} pedido(s) pagos sem ID disponível. Veja Pedidos → "Pago – aguardando ID".</div>` : ''}
+      <div class="card painel"><div class="linha"><div><b>Conexão com a AppMax</b><br><small>Testa as credenciais configuradas no Cloudflare (não cria pedido).</small></div>
+        <button class="btn btn-sec btn-peq" id="testar-appmax" type="button">Testar conexão</button></div><div id="res-appmax" class="oculto" style="margin-top:12px"></div></div>
+      <div class="kpis">
+        <div class="card kpi"><div class="r">Vendas pagas</div><div class="v">${r.vendas.qtd}</div></div>
+        <div class="card kpi"><div class="r">Faturamento</div><div class="v grad-texto">${brl(r.vendas.total)}</div></div>
+        <div class="card kpi"><div class="r">IDs disponíveis</div><div class="v">${estoqueTotal}</div></div>
+        <div class="card kpi"><div class="r">Cursos</div><div class="v">${r.cursos.length}</div></div>
+      </div>
+      <div class="card painel"><h3>Estoque por curso</h3>
+        <div class="tabela-wrap"><table><thead><tr><th>Curso</th><th>Preço</th><th>Disponíveis</th><th>Reservados</th><th>Vendidos</th><th>Inativos</th><th style="width:30%">Ocupação</th></tr></thead>
+        <tbody>${r.cursos.map((c) => {
+          const tot = (c.disponiveis || 0) + (c.reservados || 0) + (c.vendidos || 0) || 1;
+          return `<tr><td>${esc(c.titulo)} ${c.ativo ? '' : '<span class="badge badge-neutro">inativo</span>'}</td><td>${brl(c.preco_centavos)}</td>
+            <td><b>${c.disponiveis || 0}</b> ${(c.disponiveis || 0) <= 3 ? '<span class="badge badge-esgotado">baixo</span>' : ''}</td><td>${c.reservados || 0}</td><td>${c.vendidos || 0}</td><td>${c.inativos || 0}</td>
+            <td><div class="barra-estoque">
+              <span style="width:${(c.vendidos || 0) / tot * 100}%;background:var(--roxo)"></span>
+              <span style="width:${(c.reservados || 0) / tot * 100}%;background:var(--laranja)"></span>
+              <span style="width:${(c.disponiveis || 0) / tot * 100}%;background:#cfe9da"></span></div></td></tr>`;
+        }).join('')}</tbody></table></div>
+        <small>Roxo = vendidos • Laranja = reservados (Pix aguardando) • Verde = disponíveis</small>
+      </div>`;
+    $('#testar-appmax').onclick = async (e) => {
+      e.target.disabled = true;
+      try {
+        const t = await api('/api/admin/appmax/teste', { method: 'POST' });
+        mostrarAlerta($('#res-appmax'), `${t.mensagem} • client_id: ${t.client_id_configurado ? 'ok' : 'FALTA'} • client_secret: ${t.client_secret_configurado ? 'ok' : 'FALTA'} • webhook secret: ${t.webhook_secret_configurado ? 'ok' : 'FALTA'}`, t.ok ? 'ok' : 'erro');
+      } catch (err) { mostrarAlerta($('#res-appmax'), err.message); }
+      e.target.disabled = false;
+    };
+  }
+
+  // ===================== CURSOS =====================
+  async function cursos() {
+    CURSOS = (await api('/api/admin/cursos')).cursos;
+    $('#area').innerHTML = `
+      <div class="card painel"><h3 id="f-titulo">Novo curso</h3>
+        <div id="msg" class="oculto"></div>
+        <form id="f-curso" class="form">
+          <input type="hidden" id="c-id">
+          <div class="campo"><label>Título</label><input id="c-titulo" required minlength="3"></div>
+          <div class="campo"><label>Preço (R$)</label><input id="c-preco" required placeholder="49,90" inputmode="decimal"></div>
+          <div class="campo"><label>Descrição</label><textarea id="c-desc" rows="4"></textarea></div>
+          <div class="campo"><label>Imagem (URL https:// ou /assets/...)</label><input id="c-img" placeholder="/assets/icone.png"></div>
+          <div class="campo"><label><input type="checkbox" id="c-ativo" checked style="width:auto"> Ativo (visível na loja)</label></div>
+          <div class="linha" style="justify-content:flex-start"><button class="btn btn-primario" type="submit">Salvar curso</button>
+            <button class="btn btn-sec oculto" type="button" id="c-novo">Cancelar edição</button></div>
+        </form>
+      </div>
+      <div class="card painel"><h3>Cursos cadastrados</h3>
+        <div class="tabela-wrap"><table><thead><tr><th>#</th><th>Curso</th><th>Preço</th><th>Status</th><th>PDF do curso</th><th></th></tr></thead>
+        <tbody>${CURSOS.map((c) => `<tr>
+          <td>${c.id}</td><td><b>${esc(c.titulo)}</b><br><small>/curso.html?c=${esc(c.slug)}</small></td><td>${brl(c.preco_centavos)}</td>
+          <td>${c.ativo ? '<span class="badge badge-ok">Ativo</span>' : '<span class="badge badge-neutro">Inativo</span>'}</td>
+          <td>${c.pdf_nome ? `📄 ${esc(c.pdf_nome)}` : '<span class="badge badge-alerta">sem PDF</span>'}<br>
+            <label class="btn btn-sec btn-peq" style="margin-top:6px">Enviar PDF<input type="file" accept="application/pdf" data-pdf="${c.id}" hidden></label></td>
+          <td><button class="btn btn-sec btn-peq" data-editar="${c.id}">Editar</button></td></tr>`).join('')}</tbody></table></div>
+      </div>`;
+
+    const limpar = () => { $('#f-curso').reset(); $('#c-id').value = ''; $('#f-titulo').textContent = 'Novo curso'; $('#c-novo').classList.add('oculto'); };
+    $('#c-novo').onclick = limpar;
+    $$('[data-editar]').forEach((b) => (b.onclick = () => {
+      const c = CURSOS.find((x) => x.id == b.dataset.editar);
+      $('#c-id').value = c.id; $('#c-titulo').value = c.titulo; $('#c-preco').value = (c.preco_centavos / 100).toFixed(2).replace('.', ',');
+      $('#c-desc').value = c.descricao; $('#c-img').value = c.imagem_url || ''; $('#c-ativo').checked = !!c.ativo;
+      $('#f-titulo').textContent = `Editando: ${c.titulo}`; $('#c-novo').classList.remove('oculto');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }));
+    $('#f-curso').onsubmit = async (e) => {
+      e.preventDefault();
+      const id = $('#c-id').value;
+      const corpo = { titulo: $('#c-titulo').value, preco: $('#c-preco').value, descricao: $('#c-desc').value, imagem_url: $('#c-img').value, ativo: $('#c-ativo').checked };
+      try {
+        await api(id ? `/api/admin/cursos/${id}` : '/api/admin/cursos', { method: id ? 'PUT' : 'POST', body: corpo });
+        toast('Curso salvo.'); cursos();
+      } catch (err) { mostrarAlerta($('#msg'), err.message); }
+    };
+    $$('[data-pdf]').forEach((inp) => (inp.onchange = async () => {
+      const f = inp.files[0]; if (!f) return;
+      const fd = new FormData(); fd.append('arquivo', f);
+      toast('Enviando PDF…');
+      try { await api(`/api/admin/cursos/${inp.dataset.pdf}/pdf`, { method: 'POST', body: fd }); toast('PDF enviado.'); cursos(); }
+      catch (err) { toast(err.message, 5000); }
+    }));
+  }
+
+  // ===================== ESTOQUE DE IDs =====================
+  async function codigos(cursoSel, statusSel = '') {
+    if (!CURSOS.length) CURSOS = (await api('/api/admin/cursos')).cursos;
+    if (!CURSOS.length) { $('#area').innerHTML = '<div class="alerta alerta-info">Cadastre um curso primeiro.</div>'; return; }
+    const id = Number(cursoSel || CURSOS[0].id);
+    const { codigos: lista } = await api(`/api/admin/cursos/${id}/codigos${statusSel ? `?status=${statusSel}` : ''}`);
+    $('#area').innerHTML = `
+      <div class="card painel">
+        <div class="linha"><h3 style="margin:0">Estoque de IDs Únicos</h3>
+          <select id="sel-curso" class="campo" style="padding:10px;border-radius:12px;border:2px solid var(--borda);font:inherit">
+            ${CURSOS.map((c) => `<option value="${c.id}" ${c.id === id ? 'selected' : ''}>${esc(c.titulo)}</option>`).join('')}</select></div>
+      </div>
+      <div class="card painel"><h3>Adicionar IDs ao estoque</h3>
+        <div class="alerta alerta-info" style="margin-bottom:12px">Na planilha, formate a coluna de IDs como <b>Texto</b> antes de digitar/colar. O Excel guarda só 15 dígitos em números — IDs de 16 dígitos perdem o último.</div>
+        <div class="form">
+          <div class="campo"><label>Importar planilha (.xlsx ou .csv)</label><input type="file" id="arq" accept=".xlsx,.xls,.csv"></div>
+          <div class="campo"><label>…ou cole os IDs (um por linha)</label><textarea id="txt" rows="6" placeholder="8271946305827411&#10;3918257460193852"></textarea></div>
+          <div id="aviso" class="oculto"></div>
+          <div><button class="btn btn-primario" id="importar" type="button">Adicionar ao estoque</button></div>
+          <div id="res" class="oculto"></div>
+        </div>
+      </div>
+      <div class="card painel">
+        <div class="linha"><h3 style="margin:0">IDs cadastrados (${lista.length})</h3>
+          <div>${['', 'disponivel', 'reservado', 'vendido', 'inativo'].map((s) => `<button class="btn ${s === statusSel ? 'btn-primario' : 'btn-sec'} btn-peq" data-f="${s}">${s || 'todos'}</button>`).join(' ')}</div></div>
+        <div class="tabela-wrap" style="max-height:520px;overflow:auto;margin-top:12px"><table>
+          <thead><tr><th>ID Único</th><th>Status</th><th>Pedido</th><th>Comprador</th><th>Data</th><th></th></tr></thead>
+          <tbody>${lista.map((k) => `<tr>
+            <td><code>${esc(k.codigo)}</code></td>
+            <td><span class="badge ${{ disponivel: 'badge-ok', reservado: 'badge-alerta', vendido: 'badge-info', inativo: 'badge-neutro' }[k.status]}">${k.status}</span></td>
+            <td>${k.order_id ? `#${k.order_id}` : '-'}</td><td>${esc(k.comprador || '-')}<br><small>${esc(k.contato || '')}</small></td>
+            <td><small>${k.vendido_em ? `vendido ${dataBR(k.vendido_em)}` : k.reservado_ate ? `reservado até ${dataBR(k.reservado_ate)}` : dataBR(k.criado_em)}</small></td>
+            <td>${k.status === 'disponivel' ? `<button class="btn btn-perigo btn-peq" data-inativar="${k.id}">Inativar</button>` : k.status === 'inativo' ? `<button class="btn btn-sec btn-peq" data-reativar="${k.id}">Reativar</button>` : ''}</td>
+          </tr>`).join('')}</tbody></table></div>
+      </div>`;
+
+    $('#sel-curso').onchange = (e) => codigos(e.target.value, '');
+    $$('[data-f]').forEach((b) => (b.onclick = () => codigos(id, b.dataset.f)));
+    $$('[data-inativar]').forEach((b) => (b.onclick = async () => {
+      if (!confirm('Inativar este ID? Ele não será mais vendido.')) return;
+      try { await api(`/api/admin/codigos/${b.dataset.inativar}/inativar`, { method: 'POST' }); codigos(id, statusSel); } catch (e) { toast(e.message); }
+    }));
+    $$('[data-reativar]').forEach((b) => (b.onclick = async () => {
+      try { await api(`/api/admin/codigos/${b.dataset.reativar}/reativar`, { method: 'POST' }); codigos(id, statusSel); } catch (e) { toast(e.message); }
+    }));
+
+    // Lê a planilha no navegador e joga os IDs na caixa de texto para conferência
+    $('#arq').onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const linhas = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true });
+      // Descobre a coluna dos IDs pelo cabeçalho ("ID", "código"); senão usa a última coluna
+      const cab = (linhas[0] || []).map((h) => String(h ?? '').toLowerCase());
+      let col = cab.findIndex((h) => /id|c[oó]digo/.test(h) && !/^n[ºo°]?$/.test(h));
+      if (col < 0) col = Math.max(0, cab.length - 1);
+      const inicio = typeof (linhas[0] || [])[col] === 'string' && isNaN(Number(linhas[0][col])) ? 1 : 0;
+      let suspeitos = 0;
+      const ids = linhas.slice(inicio).map((l) => l[col]).filter((v) => v !== undefined && v !== null && v !== '').map((v) => {
+        if (typeof v === 'number') {
+          if (Math.abs(v) >= 1e15) suspeitos++;            // número grande: pode ter perdido dígito no Excel
+          return BigInt(Math.round(v)).toString();
+        }
+        return String(v).trim();
+      });
+      $('#txt').value = ids.join('\n');
+      const terminamEm0 = ids.length > 3 && ids.every((x) => /^\d{16,}$/.test(x) && x.endsWith('0'));
+      if (suspeitos || terminamEm0) {
+        mostrarAlerta($('#aviso'), `Atenção: ${suspeitos} ID(s) estão gravados como NÚMERO na planilha${terminamEm0 ? ' e todos terminam em 0' : ''}. ` +
+          'Isso é sinal de que o Excel cortou o 16º dígito. Confira com a origem antes de importar.', 'erro');
+      } else $('#aviso').classList.add('oculto');
+      toast(`${ids.length} IDs lidos da planilha. Confira e clique em "Adicionar".`);
+    };
+
+    $('#importar').onclick = async () => {
+      const texto = $('#txt').value.trim();
+      if (!texto) return toast('Nenhum ID informado.');
+      try {
+        const r = await api(`/api/admin/cursos/${id}/codigos`, { method: 'POST', body: { texto } });
+        mostrarAlerta($('#res'), `${r.inseridos} ID(s) adicionados • ${r.duplicados} já existiam (ignorados)` +
+          (r.invalidos.length ? ` • ${r.invalidos.length} inválidos: ${r.invalidos.slice(0, 10).join(', ')}` : ''), r.invalidos.length ? 'erro' : 'ok');
+        setTimeout(() => codigos(id, statusSel), 1800);
+      } catch (e) { mostrarAlerta($('#res'), e.message); }
+    };
+  }
+
+  // ===================== PEDIDOS =====================
+  async function pedidos(statusSel = '') {
+    const { pedidos: lista } = await api(`/api/admin/pedidos${statusSel ? `?status=${statusSel}` : ''}`);
+    $('#area').innerHTML = `
+      <div class="card painel">
+        <div class="linha"><h3 style="margin:0">Pedidos</h3><a class="btn btn-sec btn-peq" href="/api/admin/vendas.csv">⬇ Exportar vendas (CSV)</a></div>
+        <div style="margin:12px 0">${['', 'aguardando_pagamento', 'pago', 'pago_sem_estoque', 'expirado', 'cancelado', 'estornado']
+          .map((s) => `<button class="btn ${s === statusSel ? 'btn-primario' : 'btn-sec'} btn-peq" data-f="${s}">${s ? STATUS_PEDIDO[s][0] : 'Todos'}</button>`).join(' ')}</div>
+        <div class="tabela-wrap"><table>
+          <thead><tr><th>#</th><th>Data</th><th>Cliente</th><th>Curso</th><th>Valor</th><th>Status</th><th>ID entregue</th><th>AppMax</th><th></th></tr></thead>
+          <tbody>${lista.map((p) => `<tr>
+            <td>${p.id}</td><td><small>${dataBR(p.criado_em)}</small></td><td>${esc(p.nome)}<br><small>${esc(p.contato)}</small></td>
+            <td>${esc(p.curso)}</td><td>${brl(p.valor_centavos)}</td><td>${badgeStatus(p.status)}</td>
+            <td>${p.codigo_entregue ? `<code>${esc(p.codigo_entregue)}</code><br><small>${p.email_enviado_em ? '✉ enviado' : '✉ pendente'}</small>` : '-'}</td>
+            <td>${p.appmax_order_id || '-'}</td>
+            <td style="white-space:nowrap">${p.appmax_order_id && p.status !== 'pago' ? `<button class="btn btn-sec btn-peq" data-rev="${p.id}">Reverificar</button>` : ''}
+              ${p.status === 'pago' ? `<button class="btn btn-sec btn-peq" data-mail="${p.id}">Reenviar e-mail</button>` : ''}</td>
+          </tr>`).join('') || '<tr><td colspan="9">Nenhum pedido.</td></tr>'}</tbody></table></div>
+      </div>`;
+    $$('[data-f]').forEach((b) => (b.onclick = () => pedidos(b.dataset.f)));
+    $$('[data-rev]').forEach((b) => (b.onclick = async () => {
+      try { const r = await api(`/api/admin/pedidos/${b.dataset.rev}/reverificar`, { method: 'POST' }); toast(`AppMax: ${JSON.stringify(r.resultado || r.aviso)}`, 5000); pedidos(statusSel); }
+      catch (e) { toast(e.message, 5000); }
+    }));
+    $$('[data-mail]').forEach((b) => (b.onclick = async () => {
+      try { const r = await api(`/api/admin/pedidos/${b.dataset.mail}/reenviar-email`, { method: 'POST' }); toast(r.resultado.enviado ? 'E-mail reenviado.' : `Não enviado: ${r.resultado.motivo}`, 5000); }
+      catch (e) { toast(e.message, 5000); }
+    }));
+  }
+
+  // ===================== USUÁRIOS =====================
+  async function usuarios() {
+    const { usuarios: lista } = await api('/api/admin/usuarios');
+    $('#area').innerHTML = `<div class="card painel"><h3>Usuários (${lista.length})</h3><div class="tabela-wrap"><table>
+      <thead><tr><th>#</th><th>Nome</th><th>E-mail</th><th>Telefone</th><th>Perfil</th><th>Compras</th><th>Cadastro</th></tr></thead>
+      <tbody>${lista.map((u) => `<tr><td>${u.id}</td><td>${esc(u.nome)}</td><td>${esc(u.email || '-')}</td><td>${esc(telVisivel(u.telefone) || '-')}</td>
+        <td>${u.role === 'admin' ? '<span class="badge badge-info">admin</span>' : 'cliente'}</td><td>${u.compras}</td><td><small>${dataBR(u.criado_em)}</small></td></tr>`).join('')}</tbody></table></div></div>`;
+  }
+</script>
+</body>
+</html>

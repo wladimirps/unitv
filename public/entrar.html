@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrar – TudoNoFree</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<main class="container">
+  <div class="card caixa-auth">
+    <div class="abas">
+      <button id="aba-entrar" class="ativa" type="button">Entrar</button>
+      <button id="aba-cadastro" type="button">Criar conta</button>
+    </div>
+    <div id="msg" class="oculto"></div>
+
+    <!-- Login: aceita e-mail OU telefone no mesmo campo -->
+    <form id="f-entrar" class="form">
+      <div class="campo"><label for="ident">E-mail ou telefone</label>
+        <input id="ident" autocomplete="username" required placeholder="voce@email.com ou (81) 99999-9999"></div>
+      <div class="campo"><label for="senha">Senha</label>
+        <input id="senha" type="password" autocomplete="current-password" required></div>
+      <button class="btn btn-primario" type="submit">Entrar</button>
+    </form>
+
+    <!-- Cadastro: precisa de e-mail OU telefone (pode informar os dois) -->
+    <form id="f-cadastro" class="form oculto">
+      <div class="campo"><label for="c-nome">Nome completo</label><input id="c-nome" autocomplete="name" required minlength="3"></div>
+      <div class="campo"><label for="c-email">E-mail</label><input id="c-email" type="email" autocomplete="email" placeholder="opcional se informar telefone"></div>
+      <div class="campo"><label for="c-tel">Telefone (WhatsApp)</label><input id="c-tel" inputmode="tel" autocomplete="tel" placeholder="opcional se informar e-mail"></div>
+      <div class="campo"><label for="c-senha">Senha</label><input id="c-senha" type="password" autocomplete="new-password" required minlength="8">
+        <small>Mínimo de 8 caracteres.</small></div>
+      <small>Recomendamos informar o e-mail: é por ele que enviamos seu ID e o PDF.</small>
+      <button class="btn btn-primario" type="submit">Criar conta</button>
+    </form>
+  </div>
+</main>
+<script src="/js/app.js"></script>
+<script>
+  (async () => {
+    await montarLayout();
+    const voltar = new URLSearchParams(location.search).get('voltar');
+    // Só aceita retorno para páginas do próprio site (evita redirecionamento aberto)
+    const destino = voltar && voltar.startsWith('/') && !voltar.startsWith('//') ? voltar : '/minha-conta.html';
+    if (USUARIO) { location.href = destino; return; }
+
+    const msg = $('#msg');
+    const trocar = (cad) => {
+      $('#aba-entrar').classList.toggle('ativa', !cad); $('#aba-cadastro').classList.toggle('ativa', cad);
+      $('#f-entrar').classList.toggle('oculto', cad); $('#f-cadastro').classList.toggle('oculto', !cad);
+      msg.classList.add('oculto');
+    };
+    $('#aba-entrar').onclick = () => trocar(false);
+    $('#aba-cadastro').onclick = () => trocar(true);
+    if (location.hash === '#cadastro') trocar(true);
+    mascaraTelefone($('#c-tel'));
+
+    $('#f-entrar').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = e.submitter; btn.disabled = true;
+      try {
+        await api('/api/auth/login', { method: 'POST', body: { identificador: $('#ident').value, senha: $('#senha').value } });
+        location.href = destino;
+      } catch (err) { mostrarAlerta(msg, err.message); btn.disabled = false; }
+    };
+    $('#f-cadastro').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = e.submitter; btn.disabled = true;
+      try {
+        await api('/api/auth/cadastro', { method: 'POST', body: {
+          nome: $('#c-nome').value, email: $('#c-email').value, telefone: $('#c-tel').value, senha: $('#c-senha').value } });
+        location.href = destino;
+      } catch (err) { mostrarAlerta(msg, err.message); btn.disabled = false; }
+    };
+  })();
+</script>
+</body>
+</html>
