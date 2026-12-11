@@ -9,6 +9,35 @@ const LIMITE_ANEXO = 7 * 1024 * 1024; // acima disso, manda só o link de downlo
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Envia o link de redefinição de senha (válido por 30 minutos, uso único)
+export async function enviarEmailRecuperacao(env, { usuario, link }) {
+  if (!env.RESEND_API_KEY) return { enviado: false, motivo: 'RESEND_API_KEY não configurada' };
+  const html = `
+  <div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#2a1446">
+    <div style="height:8px;background:linear-gradient(90deg,#ff8a00,#f0145a,#8b1be0,#2b2bd9);border-radius:8px"></div>
+    <h2 style="color:#3b1466">Redefinição de senha</h2>
+    <p>Olá, ${esc(usuario.nome)}. Recebemos um pedido para redefinir a senha da sua conta.</p>
+    <p><a href="${link}" style="display:inline-block;background:#8b1be0;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none">Criar nova senha</a></p>
+    <p style="font-size:13px;color:#555">O link vale por <b>30 minutos</b> e só pode ser usado uma vez.</p>
+    <p style="font-size:13px;color:#555">Se não foi você, ignore este e-mail: sua senha atual continua valendo.</p>
+  </div>`;
+  const r = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      from: env.EMAIL_FROM || 'TudoNoFree <cursos@tudonofree.com>',
+      to: [usuario.email],
+      subject: 'Redefinição de senha – TudoNoFree',
+      html,
+    }),
+  });
+  if (!r.ok) {
+    console.error('Resend (recuperação) falhou', r.status, (await r.text()).slice(0, 500));
+    return { enviado: false, motivo: `Resend HTTP ${r.status}` };
+  }
+  return { enviado: true };
+}
+
 export async function enviarEmailCompra(env, { usuario, curso, pedido, pdfBytes, siteUrl }) {
   if (!env.RESEND_API_KEY) return { enviado: false, motivo: 'RESEND_API_KEY não configurada' };
   if (!usuario.email) return { enviado: false, motivo: 'usuário sem e-mail (cadastro por telefone)' };

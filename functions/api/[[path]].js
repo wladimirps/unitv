@@ -5,7 +5,7 @@
 // =====================================================================
 import {
   HttpError, json, lerJson, normalizarEmail, emailValido, normalizarTelefone, telefoneValido,
-  cpfValido, somenteDigitos, slugify, sqlDate,
+  cpfValido, somenteDigitos, slugify, sqlDate, sha256Hex, bufParaBase64,
 } from '../_lib/util.js';
 import {
   gerarHashSenha, conferirSenha, criarSessao, cookieLogout, usuarioDaSessao, encerrarSessao,
@@ -17,7 +17,7 @@ import {
 } from '../_lib/estoque.js';
 import { criarCobrancaPix, consultarStatus, assinaturaValida, testarConexao, STATUS_PAGOS, STATUS_CANCELADOS, modo } from '../_lib/appmax.js';
 import { montarPdfAluno } from '../_lib/pdf.js';
-import { enviarEmailCompra } from '../_lib/email.js';
+import { enviarEmailCompra, enviarEmailRecuperacao } from '../_lib/email.js';
 
 // ---------------------------------------------------------------------
 // Tabela de rotas: [método, padrão, função]
@@ -32,6 +32,8 @@ const ROTAS = [
   ['POST', '/api/auth/logout', rotaLogout],
   ['GET', '/api/auth/eu', rotaEu],
   ['PUT', '/api/perfil', rotaPerfil],
+  ['POST', '/api/auth/esqueci-senha', rotaEsqueciSenha],
+  ['POST', '/api/auth/redefinir-senha', rotaRedefinirSenha],
 
   // Loja
   ['GET', '/api/cursos', rotaListarCursos],
@@ -172,6 +174,77 @@ async function rotaLogin({ env, request }) {
   }
   return json({ ok: true, usuario: { id: u.id, nome: u.nome, email: u.email, telefone: u.telefone, role: u.role } }, 200,
     { 'set-cookie': await criarSessao(env, u.id) });
+}
+
+// ---------------------------------------------------------------------
+// RECUPERAÇÃO DE SENHA
+// Resposta sempre igual (não revela se o e-mail existe). Limites:
+// 3 pedidos/hora por e-mail e 10/hora por IP. Link vale 30 min, uso único.
+// ---------------------------------------------------------------------
+const MSG_ESQUECI = 'Se este e-mail estiver cadastrado, enviaremos um link para criar uma nova senha. Confira também a caixa de spam.';
+
+async function rotaEsqueciSenha(context) {
+  const { env, request, url } = context;
+  const b = await lerJson(request);
+  const email = normalizarEmail(b.email);
+  if (!emailValido(email)) throw new HttpError(400, 'Informe um e-mail válido.');
+  const ip = request.headers.get('cf-connecting-ip') || 'local';
+
+  const lim = await env.DB.prepare(
+    `SELECT SUM(chave = ?1) AS por_email, SUM(chave = ?2) AS por_ip FROM login_attempts
+      WHERE chave IN (?1, ?2) AND criado_em > datetime('now','-1 hour')`
+  ).bind(`reset-email|${email}`, `reset-ip|${ip}`).first();
+  if ((lim.por_ip || 0) >= 10) throw new HttpError(429, 'Muitos pedidos. Aguarde uma hora e tente novamente.');
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO login_attempts (chave) VALUES (?)').bind(`reset-email|${email}`),
+    env.DB.prepare('INSERT INTO login_attempts (chave) VALUES (?)').bind(`reset-ip|${ip}`),
+  ]);
+  if ((lim.por_email || 0) >= 3) return json({ ok: true, mensagem: MSG_ESQUECI });
+
+  const u = await env.DB.prepare('SELECT id, nome, email FROM users WHERE email = ?').bind(email).first();
+  if (!u) return json({ ok: true, mensagem: MSG_ESQUECI });
+
+  // Token aleatório de 32 bytes; o banco guarda só o hash
+  const token = bufParaBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  await env.DB.batch([
+    // Invalida links anteriores ainda não usados
+    env.DB.prepare(`UPDATE password_resets SET usado_em = datetime('now') WHERE user_id = ? AND usado_em IS NULL`).bind(u.id),
+    env.DB.prepare(`INSERT INTO password_resets (token_hash, user_id, expira_em, ip) VALUES (?, ?, datetime('now','+30 minutes'), ?)`)
+      .bind(await sha256Hex(token), u.id, ip),
+  ]);
+  // O token vai depois do "#": não aparece em logs de servidor nem no Referer
+  const link = `${env.SITE_URL || url.origin}/redefinir-senha.html#t=${token}`;
+  const res = await enviarEmailRecuperacao(env, { usuario: u, link });
+  await env.DB.prepare('INSERT INTO audit_log (user_id, acao, detalhe) VALUES (?, ?, ?)')
+    .bind(u.id, 'SENHA_RECUPERACAO_SOLICITADA', JSON.stringify({ enviado: res.enviado, motivo: res.motivo || null })).run();
+
+  const resp = { ok: true, mensagem: MSG_ESQUECI };
+  if (modo(env) === 'mock') resp.link_dev = link; // só em teste local, para o teste automatizado
+  return json(resp);
+}
+
+async function rotaRedefinirSenha({ env, request }) {
+  const b = await lerJson(request);
+  const token = String(b.token || '');
+  const senha = String(b.senha || '');
+  if (token.length < 20) throw new HttpError(400, 'Link inválido.');
+  if (senha.length < 8) throw new HttpError(400, 'A senha deve ter pelo menos 8 caracteres.');
+
+  // Marca o token como usado de forma atômica (impede uso duplo)
+  const r = await env.DB.prepare(
+    `UPDATE password_resets SET usado_em = datetime('now')
+      WHERE token_hash = ? AND usado_em IS NULL AND expira_em > datetime('now')
+      RETURNING user_id`
+  ).bind(await sha256Hex(token)).first();
+  if (!r) throw new HttpError(400, 'Este link é inválido, já foi usado ou expirou. Peça um novo em "Esqueci minha senha".');
+
+  // Troca a senha e derruba todas as sessões abertas da conta
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET senha_hash = ? WHERE id = ?').bind(await gerarHashSenha(senha), r.user_id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(r.user_id),
+    env.DB.prepare('INSERT INTO audit_log (user_id, acao, detalhe) VALUES (?, ?, ?)').bind(r.user_id, 'SENHA_REDEFINIDA', 'via link de recuperação'),
+  ]);
+  return json({ ok: true }, 200, { 'set-cookie': await criarSessao(env, r.user_id) });
 }
 
 async function rotaLogout({ env, request }) {

@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Criar nova senha – TudoNoFree</title>
+  <link rel="icon" href="/assets/favicon.png">
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<main class="container">
+  <div class="card caixa-auth">
+    <h2 style="margin-top:0">Criar nova senha</h2>
+    <div id="msg" class="oculto"></div>
+    <form id="f-nova" class="form">
+      <div class="campo"><label for="s1">Nova senha</label><input id="s1" type="password" autocomplete="new-password" required minlength="8">
+        <small>Mínimo de 8 caracteres.</small></div>
+      <div class="campo"><label for="s2">Repita a nova senha</label><input id="s2" type="password" autocomplete="new-password" required minlength="8"></div>
+      <button class="btn btn-primario" type="submit">Salvar nova senha</button>
+    </form>
+  </div>
+</main>
+<script src="/js/app.js"></script>
+<script>
+  (async () => {
+    await montarLayout();
+    // O token vem depois do "#" no link do e-mail (não vai para o servidor em logs)
+    const token = new URLSearchParams(location.hash.slice(1)).get('t');
+    history.replaceState(null, '', location.pathname); // tira o token da barra de endereço
+    const msg = $('#msg');
+    if (!token) {
+      mostrarAlerta(msg, 'Link inválido. Peça um novo em "Esqueci minha senha".');
+      $('#f-nova').classList.add('oculto');
+      msg.insertAdjacentHTML('afterend', '<p><a href="/entrar.html#esqueci">Pedir novo link</a></p>');
+      return;
+    }
+    $('#f-nova').onsubmit = async (e) => {
+      e.preventDefault();
+      if ($('#s1').value !== $('#s2').value) return mostrarAlerta(msg, 'As senhas não conferem.');
+      const btn = e.submitter; btn.disabled = true;
+      try {
+        await api('/api/auth/redefinir-senha', { method: 'POST', body: { token, senha: $('#s1').value } });
+        $('#f-nova').classList.add('oculto');
+        mostrarAlerta(msg, 'Senha alterada! Você já está conectado. Redirecionando…', 'ok');
+        setTimeout(() => (location.href = '/minha-conta.html'), 1800);
+      } catch (err) {
+        mostrarAlerta(msg, err.message);
+        btn.disabled = false;
+      }
+    };
+  })();
+</script>
+</body>
+</html>

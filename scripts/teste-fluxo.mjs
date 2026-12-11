@@ -159,5 +159,31 @@ ok(vitrine.dados.cursos.find((c) => c.id === curso2).estoque === 0, 'Loja mostra
 const csv = await admin('/api/admin/vendas.csv');
 ok(new TextDecoder().decode(csv.dados).includes(`ULTIMO-${sufixo}`), 'Exportação CSV de vendas');
 
+console.log('\n=== 9. Esqueci minha senha ===');
+const emailRec = `recupera-${sufixo}@teste.com`;
+const rec = cliente();
+await rec('/api/auth/cadastro', { method: 'POST', body: { nome: 'Cliente Recupera', email: emailRec, senha: 'senha-antiga-123' } });
+const r1 = await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: emailRec } });
+const r2 = await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: `naoexiste-${sufixo}@teste.com` } });
+ok(r1.status === 200 && r2.status === 200 && r1.dados.mensagem === r2.dados.mensagem, 'Resposta igual para e-mail existente e inexistente (não revela cadastro)');
+ok(!!r1.dados.link_dev && !r2.dados.link_dev, 'Link gerado só para e-mail cadastrado');
+const tok = new URL(r1.dados.link_dev).hash.replace('#t=', '');
+const fraca = await cliente()('/api/auth/redefinir-senha', { method: 'POST', body: { token: tok, senha: '123' } });
+ok(fraca.status === 400, 'Senha curta é recusada sem gastar o link');
+const nova = cliente();
+const rd = await nova('/api/auth/redefinir-senha', { method: 'POST', body: { token: tok, senha: 'senha-nova-456' } });
+ok(rd.status === 200 && (await nova('/api/auth/eu')).dados.usuario?.email === emailRec, 'Senha redefinida e usuário já conectado');
+ok((await rec('/api/auth/eu')).dados.usuario === null, 'Sessões antigas são encerradas após a troca');
+ok((await cliente()('/api/auth/login', { method: 'POST', body: { identificador: emailRec, senha: 'senha-antiga-123' } })).status === 401, 'Senha antiga não funciona mais');
+ok((await cliente()('/api/auth/login', { method: 'POST', body: { identificador: emailRec, senha: 'senha-nova-456' } })).status === 200, 'Senha nova funciona');
+ok((await cliente()('/api/auth/redefinir-senha', { method: 'POST', body: { token: tok, senha: 'outra-senha-789' } })).status === 400, 'Link não pode ser usado duas vezes');
+const r3 = await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: emailRec } });
+const tokA = new URL(r3.dados.link_dev).hash.replace('#t=', '');
+const r4 = await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: emailRec } });
+ok(!r4.dados.link_dev || (await cliente()('/api/auth/redefinir-senha', { method: 'POST', body: { token: tokA, senha: 'senha-qualquer-1' } })).status === 400, 'Pedido novo invalida o link anterior');
+await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: emailRec } });
+const r6 = await cliente()('/api/auth/esqueci-senha', { method: 'POST', body: { email: emailRec } });
+ok((r6.status === 200 && !r6.dados.link_dev) || r6.status === 429, 'Limite de pedidos por hora (por e-mail e por IP)');
+
 console.log(`\n${falhas ? `❌ ${falhas} falha(s)` : '✅ Todos os testes passaram'}`);
 process.exit(falhas ? 1 : 0);

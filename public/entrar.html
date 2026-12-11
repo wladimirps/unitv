@@ -24,6 +24,16 @@
       <div class="campo"><label for="senha">Senha</label>
         <input id="senha" type="password" autocomplete="current-password" required></div>
       <button class="btn btn-primario" type="submit">Entrar</button>
+      <p style="text-align:center;margin:0"><a href="#esqueci" id="link-esqueci">Esqueci minha senha</a></p>
+    </form>
+
+    <!-- Recuperação de senha: envia um link por e-mail -->
+    <form id="f-esqueci" class="form oculto">
+      <p style="margin:0;color:var(--cinza)">Informe o e-mail da sua conta. Enviaremos um link para criar uma nova senha.</p>
+      <div class="campo"><label for="e-email">E-mail</label><input id="e-email" type="email" autocomplete="email" required></div>
+      <button class="btn btn-primario" type="submit">Enviar link</button>
+      <p style="text-align:center;margin:0"><a href="#" id="voltar-login">Voltar para o login</a></p>
+      <small style="text-align:center">Cadastrou-se só com telefone? Fale com o suporte para recuperar o acesso.</small>
     </form>
 
     <!-- Cadastro: precisa de e-mail OU telefone (pode informar os dois) -->
@@ -53,6 +63,24 @@
       $('#f-entrar').classList.toggle('oculto', cad); $('#f-cadastro').classList.toggle('oculto', !cad);
       msg.classList.add('oculto');
     };
+    // Mostra/esconde o formulário de recuperação de senha
+    const mostrarEsqueci = (sim) => {
+      $('#f-esqueci').classList.toggle('oculto', !sim); $('#f-entrar').classList.toggle('oculto', sim);
+      $('#f-cadastro').classList.add('oculto'); document.querySelector('.abas').classList.toggle('oculto', sim);
+      msg.classList.add('oculto');
+    };
+    $('#link-esqueci').onclick = (e) => { e.preventDefault(); $('#e-email').value = $('#ident').value.includes('@') ? $('#ident').value : ''; mostrarEsqueci(true); };
+    $('#voltar-login').onclick = (e) => { e.preventDefault(); mostrarEsqueci(false); trocar(false); };
+    $('#f-esqueci').onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = e.submitter; btn.disabled = true;
+      try {
+        const r = await api('/api/auth/esqueci-senha', { method: 'POST', body: { email: $('#e-email').value } });
+        mostrarAlerta(msg, r.mensagem, 'ok');
+      } catch (err) { mostrarAlerta(msg, err.message); }
+      btn.disabled = false;
+    };
+    if (location.hash === '#esqueci') mostrarEsqueci(true);
     $('#aba-entrar').onclick = () => trocar(false);
     $('#aba-cadastro').onclick = () => trocar(true);
     if (location.hash === '#cadastro') trocar(true);
